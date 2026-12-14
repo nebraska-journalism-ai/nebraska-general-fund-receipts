@@ -45,17 +45,21 @@ jobs:
       - name: Run tests
         run: pytest test_parse_gfr.py -v
 
-      # New releases only ever add rows. If re-parsing changed or removed an
-      # existing row, extraction itself has drifted -- stop and let a person
-      # look rather than publish rewritten history.
+      # New releases only ever add rows to these two files. If re-parsing
+      # changed or removed an existing row, extraction itself has drifted --
+      # stop and let a person look rather than publish rewritten history.
+      # (data/monthly_chart.csv is derived and may legitimately change,
+      # e.g. when a later release revises a month's actual.)
       - name: Check that no existing rows changed
         run: |
-          deleted=$(git diff --numstat -- data/nebraska_general_fund_receipts.csv | awk '{print $2}')
-          if [ -n "$deleted" ] && [ "$deleted" != "0" ]; then
-            echo "::error::Re-parsing changed or removed $deleted existing row(s) in the CSV. Nothing was committed."
-            git diff -- data/nebraska_general_fund_receipts.csv | head -60
-            exit 1
-          fi
+          for f in data/nebraska_general_fund_receipts.csv data/forecast_snapshots.csv; do
+            deleted=$(git diff --numstat -- "$f" | awk '{print $2}')
+            if [ -n "$deleted" ] && [ "$deleted" != "0" ]; then
+              echo "::error::Re-parsing changed or removed $deleted existing row(s) in $f. Nothing was committed."
+              git diff -- "$f" | head -60
+              exit 1
+            fi
+          done
 
       - name: Commit and push new data
         run: |

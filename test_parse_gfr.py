@@ -22,12 +22,15 @@ from parse_gfr import (
     detect_scale,
     extract_monthly_rows,
     parse_number,
+    scan_table,
     tokenize_row,
 )
 
 PDF_DIR = Path(__file__).parent / "pdf"
 CSV_PATH = Path(__file__).parent / "data" / "nebraska_general_fund_receipts.csv"
 SKIPPED_PATH = Path(__file__).parent / "data" / "skipped_pdfs.csv"
+FORECASTS_PATH = Path(__file__).parent / "data" / "forecast_snapshots.csv"
+CHART_PATH = Path(__file__).parent / "data" / "monthly_chart.csv"
 
 EXPECTED_COLUMNS = [
     "release_year", "release_month", "fiscal_year", "data_year", "data_month",
@@ -216,7 +219,7 @@ class TestRowCountValidation:
         from parse_gfr import process_pdf
         pdf_path = PDF_DIR / "2023-10.pdf"
         assert pdf_path.exists()
-        rows, reason = process_pdf(pdf_path, 2023, 10)
+        rows, reason, _ = process_pdf(pdf_path, 2023, 10)
         assert reason is None, f"2023-10.pdf was skipped: {reason}"
         assert len(rows) == 4
         assert [r["data_month_name"] for r in rows] == ["July", "August", "September", "October"]
@@ -379,3 +382,144 @@ class TestFormatChanges:
         from download_pdfs import find_next_page
         html = '<a href="?page=0" title="Go to first page">« First</a>'
         assert find_next_page(html) is None
+
+
+# ---------------------------------------------------------------------------
+# Forecast-only rows and the chart-ready monthly series
+# ---------------------------------------------------------------------------
+
+def _read(path):
+    assert path.exists(), "Run `python parse_gfr.py` before testing"
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+# Two real months then the rest of the fiscal year as forecast-only rows,
+# in thousands, shaped like the February 2024+ releases.
+SYNTHETIC_TABLE = """Fiscal Year 2026-20271
+July1 $ 100 $ 90 $ 100 $ 90
+August1 $ 200 $ 210 $ 300 $ 300
+September1 $ 50 $ 350
+October1 $ 50 $ 400
+November1 $ 50 $ 450
+December1 $ 50 $ 500
+January1 $ 50 $ 550
+February1 $ 50 $ 600
+March1 $ 50 $ 650
+April1 $ 50 $ 700
+May1 $ 50 $ 750
+June1 $ 50 $ 800
+"""
+
+
+class TestScanTable:
+    def test_forecast_rows_follow_real_rows(self):
+        rows, forecasts = scan_table(SYNTHETIC_TABLE)
+        assert [r[0] for r in rows] == ["July", "August"]
+        assert [f[0] for f in forecasts][0] == "September"
+        assert len(forecasts) == 10
+        assert forecasts[-1] == ("June", 50.0, 800.0)
+
+    def test_broken_cumulative_chain_drops_all_forecasts(self):
+        text = SYNTHETIC_TABLE.replace("$ 50 $ 650", "$ 50 $ 99,650")  # off by > tolerance
+        rows, forecasts = scan_table(text)
+        assert len(rows) == 2 and forecasts == []
+
+    def test_incomplete_forecast_run_drops_all_forecasts(self):
+        text = SYNTHETIC_TABLE.replace("June1 $ 50 $ 800\n", "")
+        assert scan_table(text)[1] == []
+
+    def test_footnote_date_is_not_a_forecast(self):
+        """Pre-2024 releases have no forecast rows, but a footnote date like
+        'September 12, 2016' tokenizes as two numbers."""
+        text = ("July $234,585,213 $253,766,000 $234,585,213 $253,766,000\n"
+                "August $410,484,016 $408,951,000 $645,069,229 $662,717,000\n"
+                "September 12, 2016\n")
+        rows, forecasts = scan_table(text)
+        assert len(rows) == 2 and forecasts == []
+
+
+class TestForecastSnapshots:
+    def test_every_release_from_feb_2024_has_full_remaining_year(self, rows):
+        from parse_gfr import FISCAL_POSITION
+        forecasts = _read(FORECASTS_PATH)
+        counts = {}
+        for f in forecasts:
+            k = (int(f["release_year"]), int(f["release_month"]))
+            counts[k] = counts.get(k, 0) + 1
+        releases = {(int(r["release_year"]), int(r["release_month"])) for r in rows}
+        for k in releases:
+            expected = 12 - FISCAL_POSITION[k[1]] if k >= (2024, 2) else 0
+            assert counts.get(k, 0) == expected, (
+                f"{k[0]}-{k[1]:02d}: {counts.get(k, 0)} forecast rows, expected "
+                f"{expected}. The forecast-row format may have changed."
+            )
+
+    def test_forecast_months_are_after_the_release_month(self):
+        for f in _read(FORECASTS_PATH):
+            assert (int(f["data_year"]), int(f["data_month"])) > (
+                int(f["release_year"]), int(f["release_month"]))
+
+    def test_known_value(self):
+        """October 2026's pre-revision forecast, from the September 2026
+        PDF: 'October1 $ 349,236 ...' in thousands."""
+        match = [f for f in _read(FORECASTS_PATH)
+                 if f["source_pdf"] == "2026-09.pdf" and f["data_month"] == "10"]
+        assert len(match) == 1
+        assert int(match[0]["projected_net_receipts"]) == 349_236_000
+
+
+@pytest.fixture(scope="module")
+def chart():
+    return _read(CHART_PATH)
+
+
+class TestMonthlyChart:
+    def test_one_row_per_month_with_no_gaps(self, chart):
+        months = [(int(c["data_year"]), int(c["data_month"])) for c in chart]
+        assert months[0] == (2016, 7)
+        for (y1, m1), (y2, m2) in zip(months, months[1:]):
+            assert (y2, m2) == ((y1, m1 + 1) if m1 < 12 else (y1 + 1, 1))
+
+    def test_actual_comes_from_latest_release(self, chart, rows):
+        latest = {}
+        for r in rows:
+            k = (r["data_year"], r["data_month"])
+            rel = (int(r["release_year"]), int(r["release_month"]))
+            if k not in latest or rel > latest[k][0]:
+                latest[k] = (rel, int(r["actual_net_receipts"]))
+        for c in chart:
+            assert int(c["actual_net_receipts"]) == latest[(c["data_year"], c["data_month"])][1]
+
+    def test_no_reset_forecast_is_used(self, chart):
+        """The whole point: a month first reported in a re-baseline release
+        must never carry that release's projected (= actual) figure."""
+        for c in chart:
+            if c["first_reported_in_rebaseline"] == "true":
+                assert c["forecast_source"] in ("pre_revision", "unavailable")
+            else:
+                assert c["forecast_source"] == "reported"
+
+    def test_unavailable_rows_are_blank(self, chart):
+        for c in chart:
+            blank = c["forecast_source"] == "unavailable"
+            for col in ("forecast_net_receipts", "difference", "percent_difference"):
+                assert (c[col] == "") == blank, (c["month"], col)
+
+    def test_known_rebaselines(self, chart):
+        """As of the October 2026 release: the 16 re-baseline releases, of
+        which the 6 from October 2024 on printed future-month forecasts."""
+        months = {c["month"]: c for c in chart}
+        pre_revision = {m for m, c in months.items() if c["forecast_source"] == "pre_revision"}
+        assert {"2024-10", "2025-02", "2025-04", "2025-10", "2026-02", "2026-10"} <= pre_revision
+        for m in ["2016-10", "2017-02", "2017-10", "2019-02", "2021-10", "2022-02",
+                  "2022-10", "2023-04", "2023-10", "2024-02"]:
+            assert months[m]["forecast_source"] == "unavailable", m
+
+    def test_april_2025_miss(self, chart):
+        c = next(c for c in chart if c["month"] == "2025-04")
+        assert c["forecast_source"] == "pre_revision"
+        assert c["forecast_release"] == "2025-03"
+        assert int(c["forecast_net_receipts"]) == 772_540_000
+        assert int(c["actual_net_receipts"]) == 518_154_000
+        assert float(c["percent_difference"]) == pytest.approx(-32.93, abs=0.01)

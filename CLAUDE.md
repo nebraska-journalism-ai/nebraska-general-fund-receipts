@@ -11,11 +11,12 @@ the code itself.
 ## Running
 ```bash
 python download_pdfs.py   # crawl archive, download new PDFs into pdf/
-python parse_gfr.py       # re-parse everything in pdf/, rewrite the CSV
+python parse_gfr.py       # re-parse everything in pdf/, rewrite the CSVs
 ```
 
-`parse_gfr.py` always rewrites `data/nebraska_general_fund_receipts.csv`
-from scratch by re-parsing every PDF in `pdf/` -- it is not incremental.
+`parse_gfr.py` always rewrites `data/nebraska_general_fund_receipts.csv`,
+`data/forecast_snapshots.csv` and `data/monthly_chart.csv` from scratch by
+re-parsing every PDF in `pdf/` -- it is not incremental.
 This keeps the output reproducible directly from the source PDFs.
 
 Dependencies are pinned in `requirements.txt`. Before bumping pdfplumber,
@@ -30,8 +31,9 @@ pytest test_parse_gfr.py -v
 
 ## Automation
 `.github/workflows/update.yml` runs daily from the 13th through the 25th:
-download, parse, test, then a gate that fails if any existing CSV row
-changed, then it commits and pushes if `pdf/` or `data/` changed. It uses
+download, parse, test, then a gate that fails if any existing row in
+the main CSV or `forecast_snapshots.csv` changed (`monthly_chart.csv` is
+derived and may change), then it commits and pushes if `pdf/` or `data/` changed. It uses
 the built-in `GITHUB_TOKEN` (`permissions: contents: write`), with no
 secrets. Other loud-failure points:
 - `download_pdfs.py` exits 1 if the crawl finds fewer releases than
@@ -51,11 +53,15 @@ secrets. Other loud-failure points:
   forecast board revision, the next release sets projected = actual for
   every elapsed month of the fiscal year, the newly reported month
   included, so every row's gap is 0. There are 16 such releases through
-  2026-10, mostly October and February (board meeting months). The
-  pre-revision forecast for the newly reported month exists only in the
-  previous release's 2-token forecast-only placeholder row, which
-  `extract_monthly_rows()` treats as end-of-data and drops. The README
-  section "Measuring the forecast gap" explains this for users.
+  2026-10, mostly October and February (board meeting months).
+  `find_rebaselines()` detects them (every row |gap| < 0.01%).
+  `build_monthly_chart()` then takes the pre-revision forecast from the
+  latest earlier same-fiscal-year release's forecast-only row
+  (`forecast_source = pre_revision`), or leaves it blank (`unavailable`).
+  Only the 6 re-baselines from 2024-10 on are recoverable; forecast-only
+  rows start with the 2024-02 release. The README section "Measuring the
+  forecast gap" explains this for users. Keep `monthly_chart.csv` as the
+  file the web app reads, so methodology stays in this repo.
 
 ## Key implementation notes
 
@@ -85,8 +91,14 @@ secrets. Other loud-failure points:
 
 - **A third "row shape" (2 tokens) is a forecast-only placeholder** for a
   future month within the same fiscal year (no actual yet). Hitting one
-  means real data has ended for this release; `extract_monthly_rows()`
-  stops there rather than erroring.
+  means real data has ended for this release. `scan_table()` then
+  collects the rest of the run as forecast rows for
+  `data/forecast_snapshots.csv`, keeping them only if they run unbroken
+  through June and their cumulative column chains from the last real row
+  (a footnote date like "September 12, 2016" also tokenizes as 2 numbers;
+  the chain check rejects it). `extract_monthly_rows()` returns just the
+  real rows. `TestForecastSnapshots` requires a full set of forecast rows
+  for every release from 2024-02 on, so a format change there fails CI.
 
 - **pdfplumber occasionally splits a digit group with a stray space**
   (e.g. `"$ 8 32,993"` for $832,993, or `"$ 1 ,633,602,268"` where the
@@ -124,9 +136,10 @@ secrets. Other loud-failure points:
   instead. This is expected and not a bug; those releases are correctly
   skipped (July's figures still enter the dataset via the following
   August release, which always includes a July row). From 2021 on, July
-  releases do carry the table (1 real row + 11 forecast-only placeholders)
-  and parse normally -- don't assume all July releases are skipped when
-  reasoning about coverage.
+  releases do carry the table (1 real row) and parse normally -- don't
+  assume all July releases are skipped when reasoning about coverage.
+  Forecast-only placeholder rows for future months appear only from the
+  February 2024 release on; earlier tables stop at the report month.
 
 - `download_pdfs.py` filters archive links by **title text** ("General
   Fund Receipts"), not URL path -- the site has published the same kind of

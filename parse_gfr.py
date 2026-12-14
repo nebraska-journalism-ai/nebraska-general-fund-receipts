@@ -44,9 +44,7 @@ WHY THIS IS NOT A SIMPLE "GRAB THE FIRST TABLE ON PAGE 2" SCRIPT:
    Those releases are downloaded but skipped by this parser (July's own
    figures still end up in the dataset via the following August release's
    table, which always includes a July row). From 2021 on, July releases
-   do carry the table, as one real row plus eleven forecast-only
-   placeholders for the rest of the fiscal year (see point 5's "2-token"
-   layout). A handful of other PDFs are skipped for genuinely
+   do carry the table. A handful of other PDFs are skipped for genuinely
    missing/malformed tables; see data/skipped_pdfs.csv for the specific
    reason per file.
 
@@ -58,10 +56,21 @@ WHY THIS IS NOT A SIMPLE "GRAB THE FIRST TABLE ON PAGE 2" SCRIPT:
    whenever the first happens to end in a bare 1-3 digit group. Instead,
    tokens are split naively first, and only repaired (by merging a lone
    '$'/'-$'/'-' or a bare digit fragment into the following token) when
-   that doesn't already yield a valid row. Months after the report month
-   appear as 2-token forecast-only placeholder rows (Projected and
-   Cumulative Projected only, no Actual yet); these are recognized and
-   used as the signal that real data has ended, not treated as data.
+   that doesn't already yield a valid row.
+
+6. From the February 2024 release on, months after the report month
+   appear as 2-token forecast-only rows (Projected and Cumulative
+   Projected, no Actual yet). They mark the end of real data, and they are
+   also the only published record of the forecast a month was held to
+   before a forecast board revision (see point 7). They're written
+   separately to data/forecast_snapshots.csv.
+
+7. Re-baseline releases. After the Nebraska Economic Forecasting Advisory
+   Board revises its forecast, the next release sets projected = actual for
+   every month of the fiscal year so far, the newly reported month
+   included, so every gap in that release is 0. build_monthly_chart()
+   detects these and, where possible, substitutes the pre-revision forecast
+   from an earlier release's forecast-only row.
 
 VALIDATION: for every row, cumulative_actual[i] must equal
 cumulative_actual[i-1] + actual[i] (and the same for projected), within a
@@ -86,8 +95,9 @@ import pdfplumber
 PDF_DIR = Path(__file__).parent / "pdf"
 DATA_DIR = Path(__file__).parent / "data"
 OUTPUT_CSV = DATA_DIR / "nebraska_general_fund_receipts.csv"
+FORECASTS_CSV = DATA_DIR / "forecast_snapshots.csv"
+CHART_CSV = DATA_DIR / "monthly_chart.csv"
 SKIPPED_CSV = DATA_DIR / "skipped_pdfs.csv"
-WARNINGS_CSV = DATA_DIR / "warnings.csv"
 
 FISCAL_MONTH_ORDER = [
     "July", "August", "September", "October", "November", "December",
@@ -195,7 +205,23 @@ def parse_number(tok: str) -> float:
 
 
 def extract_monthly_rows(text: str):
-    """Scan every line of the (page 1 + page 2) text for month-comparison
+    """Real data rows only; see scan_table()."""
+    return scan_table(text)[0]
+
+
+def scan_table(text: str):
+    """Returns (rows, forecast_rows).
+
+    rows: see below. forecast_rows: the 2-token forecast-only rows that
+    follow the real data, as (month_name, projected, cum_projected) tuples
+    in the PDF's native units, in fiscal order. Forecast rows are only
+    returned if they run without a gap from the month after the last real
+    row through June and their cumulative column chains correctly from the
+    last real row's cumulative projected figure; otherwise [] (a date like
+    "September 12, 2016" in a footnote also tokenizes as 2 numbers, and
+    the chain check is what rejects it).
+
+    Scan every line of the (page 1 + page 2) text for month-comparison
     rows, in strict fiscal-year order starting at July. Returns a list of
     (month_name, actual, projected, cum_actual, cum_projected) tuples, using
     whichever column layout (8- or 4-token) the table's real data rows use.
@@ -212,8 +238,10 @@ def extract_monthly_rows(text: str):
     doesn't carry this table at all).
     """
     rows = []
+    forecasts = []
     layout = None
     expected_idx = 0
+    in_forecasts = False
     for raw_line in text.splitlines():
         if expected_idx == len(FISCAL_MONTH_ORDER):
             break
@@ -221,9 +249,22 @@ def extract_monthly_rows(text: str):
         if not m or m.group("month") != FISCAL_MONTH_ORDER[expected_idx]:
             continue  # not the next expected month -- prose, header, or an unrelated table
         tokens, row_layout = tokenize_row(m.group("rest").strip())
+        if in_forecasts:
+            if row_layout == "forecast_only":
+                projected, cum_projected = (parse_number(t) for t in tokens)
+                forecasts.append((m.group("month"), projected, cum_projected))
+                expected_idx += 1
+            continue
         if tokens is None or row_layout == "forecast_only" or (layout and row_layout != layout):
             if row_layout == "forecast_only":
-                break  # real data for this release ends here
+                if not rows:
+                    break  # a stray date before any table -- nothing here
+                # Real data for this release ends here; the rest of the
+                # table (if anything) is forecast-only rows.
+                in_forecasts = True
+                projected, cum_projected = (parse_number(t) for t in tokens)
+                forecasts.append((m.group("month"), projected, cum_projected))
+                expected_idx += 1
             continue  # doesn't match a data-row shape (or the table's established layout) -- keep looking
         layout = row_layout
         values = [parse_number(t) for t in tokens]
@@ -233,7 +274,19 @@ def extract_monthly_rows(text: str):
             actual, projected, cum_actual, cum_projected = values
         rows.append((m.group("month"), actual, projected, cum_actual, cum_projected))
         expected_idx += 1
-    return rows
+
+    if forecasts:
+        complete = rows and len(rows) + len(forecasts) == len(FISCAL_MONTH_ORDER)
+        running = rows[-1][4] if rows else 0.0
+        chained = True
+        for _, projected, cum_projected in forecasts:
+            running += projected
+            if abs(cum_projected - running) > CONSISTENCY_TOLERANCE:
+                chained = False
+                break
+        if not (complete and chained):
+            forecasts = []
+    return rows, forecasts
 
 
 def detect_scale(rows) -> float:
@@ -278,9 +331,9 @@ def process_pdf(path: Path, release_year: int, release_month: int):
                 pages_text.append(t)
         text = "\n".join(pages_text)
 
-    rows = extract_monthly_rows(text)
+    rows, raw_forecasts = scan_table(text)
     if not rows:
-        return None, "no monthly comparison table found in first two pages (pre-2021 July release, or unexpected layout)"
+        return None, "no monthly comparison table found in first two pages (pre-2021 July release, or unexpected layout)", []
 
     # A release reporting on fiscal month N must show exactly N rows
     # (July=1 ... June=12). Fewer than that means the row scanner stopped
@@ -288,11 +341,11 @@ def process_pdf(path: Path, release_year: int, release_month: int):
     # -- and a partial table is worse than no table, so this is a hard skip.
     expected_row_count = FISCAL_POSITION[release_month]
     if len(rows) != expected_row_count:
-        return None, f"table truncated: got {len(rows)} rows, expected {expected_row_count} for a {FISCAL_MONTH_ORDER[expected_row_count - 1]} release"
+        return None, f"table truncated: got {len(rows)} rows, expected {expected_row_count} for a {FISCAL_MONTH_ORDER[expected_row_count - 1]} release", []
 
     problems = check_consistency(rows)
     if problems:
-        return None, "cumulative consistency check failed -- " + "; ".join(problems)
+        return None, "cumulative consistency check failed -- " + "; ".join(problems), []
 
     scale = detect_scale(rows)
     fy_start = fiscal_year_start(text, release_year, release_month)
@@ -334,7 +387,110 @@ def process_pdf(path: Path, release_year: int, release_month: int):
             "source_pdf": path.name,
         })
 
-    return out_rows, None
+    forecast_rows = []
+    for month, projected, cum_projected in raw_forecasts:
+        forecast_rows.append({
+            "release_year": release_year,
+            "release_month": release_month,
+            "fiscal_year": f"{fy_start}-{fy_start + 1}",
+            "data_year": fy_start if MONTH_NUM[month] >= 7 else fy_start + 1,
+            "data_month": MONTH_NUM[month],
+            "data_month_name": month,
+            "projected_net_receipts": round(projected * scale),
+            "cumulative_projected_net_receipts": round(cum_projected * scale),
+            "units_scale_factor": scale,
+            "source_pdf": path.name,
+        })
+
+    return out_rows, None, forecast_rows
+
+
+# A release is a re-baseline when every month it reports shows projected =
+# actual (see module docstring point 7). Observed re-baselines are 0.0000%
+# to within rounding (largest |gap| seen: 0.0009%); real months that merely
+# hit the forecast closely are not all exactly on it at once.
+REBASELINE_MAX_PCT = 0.01
+
+
+def find_rebaselines(rows):
+    """Set of (release_year, release_month) whose every row has |gap| <
+    REBASELINE_MAX_PCT."""
+    by_release = {}
+    for r in rows:
+        key = (int(r["release_year"]), int(r["release_month"]))
+        ok = abs(float(r["percent_difference"])) < REBASELINE_MAX_PCT
+        by_release[key] = by_release.get(key, True) and ok
+    return {k for k, all_zero in by_release.items() if all_zero}
+
+
+def build_monthly_chart(rows, forecast_rows):
+    """One row per calendar month: the actual, and the forecast that month
+    was held to before it was reported. See README "monthly_chart.csv".
+
+    - actual: from the most recent release that reports the month.
+    - forecast: projected figure from the earliest parsed release that
+      reports the month (forecast_source "reported") -- unless that release
+      is a re-baseline, whose projected figures were reset to equal actual.
+      Then use the most recent forecast-only row for that month printed in
+      an earlier release of the same fiscal year ("pre_revision"), or leave
+      it blank if no earlier release printed one ("unavailable").
+    """
+    rebaselines = find_rebaselines(rows)
+    by_month = {}
+    for r in rows:
+        key = (int(r["data_year"]), int(r["data_month"]))
+        by_month.setdefault(key, []).append(r)
+
+    placeholders = {}  # data month -> list of forecast rows, any release
+    for f in forecast_rows:
+        key = (int(f["data_year"]), int(f["data_month"]))
+        placeholders.setdefault(key, []).append(f)
+
+    def release_key(r):
+        return (int(r["release_year"]), int(r["release_month"]))
+
+    def fmt(key):
+        return f"{key[0]}-{key[1]:02d}"
+
+    out = []
+    for key in sorted(by_month):
+        reports = sorted(by_month[key], key=release_key)
+        earliest, latest = reports[0], reports[-1]
+        first_release = release_key(earliest)
+        actual = int(latest["actual_net_receipts"])
+        is_rebaseline = first_release in rebaselines
+
+        forecast, source, forecast_release = None, "unavailable", ""
+        if not is_rebaseline:
+            forecast = int(earliest["projected_net_receipts"])
+            source, forecast_release = "reported", fmt(first_release)
+        else:
+            earlier = [f for f in placeholders.get(key, [])
+                       if release_key(f) < first_release
+                       and f["fiscal_year"] == earliest["fiscal_year"]]
+            if earlier:
+                f = max(earlier, key=release_key)
+                forecast = int(f["projected_net_receipts"])
+                source, forecast_release = "pre_revision", fmt(release_key(f))
+
+        difference = actual - forecast if forecast is not None else None
+        out.append({
+            "month": fmt(key),
+            "fiscal_year": earliest["fiscal_year"],
+            "data_year": key[0],
+            "data_month": key[1],
+            "data_month_name": earliest["data_month_name"],
+            "actual_net_receipts": actual,
+            "forecast_net_receipts": forecast if forecast is not None else "",
+            "difference": difference if difference is not None else "",
+            "percent_difference": round(difference / forecast * 100, 4) if forecast else "",
+            "forecast_source": source,
+            "first_reported_in_rebaseline": "true" if is_rebaseline else "false",
+            "first_release": fmt(first_release),
+            "forecast_release": forecast_release,
+            "actual_release": fmt(release_key(latest)),
+        })
+    return out
 
 
 def main():
@@ -342,6 +498,7 @@ def main():
     pdf_paths = sorted(PDF_DIR.glob("*.pdf"))
 
     all_rows = []
+    all_forecasts = []
     skipped = []
 
     for path in pdf_paths:
@@ -351,7 +508,7 @@ def main():
         release_year, release_month = int(m.group(1)), int(m.group(2))
 
         try:
-            rows, reason = process_pdf(path, release_year, release_month)
+            rows, reason, forecasts = process_pdf(path, release_year, release_month)
         except Exception as e:
             skipped.append({"file": path.name, "reason": f"parse error: {e}"})
             continue
@@ -361,8 +518,11 @@ def main():
             continue
 
         all_rows.extend(rows)
+        all_forecasts.extend(forecasts)
 
-    all_rows.sort(key=lambda r: (r["release_year"], r["release_month"], r["data_year"], r["data_month"]))
+    order = lambda r: (r["release_year"], r["release_month"], r["data_year"], r["data_month"])
+    all_rows.sort(key=order)
+    all_forecasts.sort(key=order)
 
     fieldnames = [
         "release_year", "release_month", "fiscal_year", "data_year", "data_month",
@@ -376,6 +536,22 @@ def main():
         writer.writeheader()
         writer.writerows(all_rows)
 
+    forecast_fields = [
+        "release_year", "release_month", "fiscal_year", "data_year", "data_month",
+        "data_month_name", "projected_net_receipts",
+        "cumulative_projected_net_receipts", "units_scale_factor", "source_pdf",
+    ]
+    with open(FORECASTS_CSV, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=forecast_fields)
+        writer.writeheader()
+        writer.writerows(all_forecasts)
+
+    chart = build_monthly_chart(all_rows, all_forecasts)
+    with open(CHART_CSV, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(chart[0].keys()))
+        writer.writeheader()
+        writer.writerows(chart)
+
     with open(SKIPPED_CSV, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["file", "reason"])
         writer.writeheader()
@@ -384,6 +560,11 @@ def main():
     total_pdfs = len([p for p in pdf_paths if re.match(r"\d{4}-\d{2}\.pdf$", p.name)])
     print(f"Parsed {total_pdfs - len(skipped)} of {total_pdfs} PDFs")
     print(f"Wrote {len(all_rows)} rows to {OUTPUT_CSV}")
+    print(f"Wrote {len(all_forecasts)} future-month forecasts to {FORECASTS_CSV}")
+    sources = {}
+    for c in chart:
+        sources[c["forecast_source"]] = sources.get(c["forecast_source"], 0) + 1
+    print(f"Wrote {len(chart)} months to {CHART_CSV} (forecast source: {sources})")
     print(f"Skipped {len(skipped)} PDFs -- see {SKIPPED_CSV}")
 
 

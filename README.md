@@ -15,7 +15,7 @@ find and extracts the actual-vs-projected table into one long-format CSV.
 ```bash
 pip install -r requirements.txt
 python download_pdfs.py   # crawls the archive, saves new PDFs to pdf/
-python parse_gfr.py       # (re)parses every PDF in pdf/, writes data/nebraska_general_fund_receipts.csv
+python parse_gfr.py       # (re)parses every PDF in pdf/, writes the CSVs in data/
 pytest test_parse_gfr.py  # checks the output
 ```
 
@@ -73,7 +73,54 @@ Two GitHub behaviors to know about:
   as activity. If the state stops publishing, or the job fails for two
   months running, re-enable the workflow from the Actions tab.
 
-## Output: `data/nebraska_general_fund_receipts.csv`
+## Output files
+
+All dollar figures are full dollars (not thousands), regardless of how the
+source PDF printed them. All three files are rebuilt from the PDFs on every
+run.
+
+| File | One row per | Use it for |
+|---|---|---|
+| `data/monthly_chart.csv` | Calendar month | **Charting actual vs. forecast.** Start here. |
+| `data/nebraska_general_fund_receipts.csv` | Release x month reported in it | Every figure as printed, and how each month's figures were revised from release to release |
+| `data/forecast_snapshots.csv` | Release x month *not yet* reported | The forecast for the rest of the fiscal year as of each release (February 2024 on) |
+
+### `data/monthly_chart.csv`
+
+One row per month from July 2016 on: the actual receipts, and the forecast
+that month was held to before it was reported. This is the file to chart.
+It handles the re-baseline problem described under
+[Measuring the forecast gap](#measuring-the-forecast-gap-watch-for-re-baseline-releases)
+so you don't have to.
+
+| Field | Description |
+|---|---|
+| `month` | `YYYY-MM` |
+| `fiscal_year`, `data_year`, `data_month`, `data_month_name` | As in the main CSV |
+| `actual_net_receipts` | From the most recent release that reports the month. Actuals are very stable: as of October 2026 only 3 of 124 months ever changed between releases, by $2,000 or less. |
+| `forecast_net_receipts` | The forecast for the month before it was reported. **Blank when unavailable** (see `forecast_source`). Draw a break in the line there rather than filling it in. |
+| `difference`, `percent_difference` | `actual - forecast`, and that as a percent of forecast. Blank when the forecast is. |
+| `forecast_source` | `reported`: the projected figure from the first release that reports the month (the normal case). `pre_revision`: the month was first reported in a re-baseline release, so its printed projection was reset to equal the actual; this is instead the forecast printed for it in the most recent earlier release of the same fiscal year. `unavailable`: first reported in a re-baseline release, and no earlier release printed a forecast for it. |
+| `first_reported_in_rebaseline` | `true` if the first release reporting this month was a re-baseline. Useful for marking forecast revisions on a chart. |
+| `first_release` | First release (`YYYY-MM`) that reports this month. Usually the month itself; later when that month's release is missing from the archive or was skipped. |
+| `forecast_release` | Release the forecast came from (blank if unavailable) |
+| `actual_release` | Release the actual came from |
+
+As of the October 2026 release: 103 months `reported`, 6 `pre_revision`
+(October 2024, February 2025, April 2025, October 2025, February 2026,
+October 2026), and 15 `unavailable`. Ten of the unavailable months are the
+re-baseline months before October 2024, when releases didn't print future
+months. The other five (July-September 2017, September 2022, March 2023)
+are months whose own release is missing from the archive or was skipped,
+so their earliest available figures come from a re-baseline release.
+
+**Describing the `pre_revision` figures:** they measure the miss against
+the forecast in force *before* the forecasting board revised it. The
+state's own releases show those months at 0%, which is accurate under the
+state's method: the comparison is against the revised forecast. Neither
+figure is wrong; they answer different questions.
+
+### `data/nebraska_general_fund_receipts.csv`
 
 One row per (release, fiscal-month) pair. Each release re-prints a running
 fiscal-year-to-date table (July through the report month), so a given
@@ -98,6 +145,28 @@ in the narrative text).
 | `units_scale_factor` | `1` or `1000` -- whether this PDF printed the table in full dollars or thousands (see Methodology). Already applied to all dollar columns above; kept for transparency. |
 | `source_pdf` | Which file in `pdf/` this row was extracted from |
 
+### `data/forecast_snapshots.csv`
+
+From the February 2024 release on, each release's table also prints the
+forecast for every remaining month of the fiscal year (projected figures,
+no actual yet). This file keeps those rows: one per (release, future month).
+Releases before February 2024 didn't print them, so the file starts there.
+Comparing the same month across releases shows how its forecast moved, and
+these rows are where `monthly_chart.csv` gets its `pre_revision` forecasts.
+
+| Field | Description |
+|---|---|
+| `release_year`, `release_month` | Which PDF this row came from |
+| `fiscal_year`, `data_year`, `data_month`, `data_month_name` | The future month this forecast is for |
+| `projected_net_receipts` | Forecast for that month, as of this release |
+| `cumulative_projected_net_receipts` | Forecast fiscal-year-to-date through that month, as of this release |
+| `units_scale_factor`, `source_pdf` | As in the main CSV |
+
+Each release's rows are checked before being kept: they must run without a
+gap through June, and each cumulative figure must equal the previous one
+plus that month's forecast. A release whose rows fail is written with no
+forecast rows, and a test flags it.
+
 ### Measuring the forecast gap: watch for re-baseline releases
 
 After the Nebraska Economic Forecasting Advisory Board revises its forecast,
@@ -117,22 +186,25 @@ As of the October 2026 release, 16 releases are re-baselines (`source_pdf`):
 You can spot them in the data as releases where every row's
 `percent_difference` is 0.
 
-So, to chart how far actual receipts landed from the forecast:
+**`monthly_chart.csv` already accounts for this.** If you work from the
+main CSV instead:
 
 - **Use each month's first-reported row** (where `data_year`/`data_month`
   equal `release_year`/`release_month`), **except for months first reported
-  in a re-baseline release.** For those months the forecast in force
-  before the revision isn't in this dataset. It appears only as a
-  forecast-only placeholder row in the previous release (e.g. October 2026's
-  pre-revision forecast is in the September 2026 PDF), and the parser
-  currently drops placeholder rows.
+  in a re-baseline release.** For the six re-baselines from October 2024
+  on, the pre-revision forecast is in `forecast_snapshots.csv` (e.g.
+  October 2026's comes from the September 2026 release). For the ten
+  earlier re-baselines, releases didn't print future months, so the
+  pre-revision forecast isn't in any release in this archive.
 - **Don't use the latest release's figures for past months.** After a
   re-baseline they're all 0.
 - **Cumulative columns restart at each re-baseline.** After one, the
   cumulative gap only measures months since the revision.
-
-All dollar figures are full dollars (not thousands), regardless of how the
-source PDF printed them.
+- **A forecast can also change without a full re-baseline.** For example,
+  releases from February through May 2024 forecast June 2024 at $588.6
+  million; the June 2024 release compared June against $735.0 million.
+  `monthly_chart.csv` uses the figure the state compared against when it
+  first reported the month.
 
 ## Methodology and known quirks
 
@@ -165,10 +237,10 @@ this data:
   one PDF (a dropped digit in a printed cumulative-projected figure) has no
   way to corrupt the output, since that column isn't trusted in the first
   place.
-- **Months after the report month appear as forecast-only placeholders**
-  (2 bare numbers: Projected and Cumulative Projected, no Actual yet, since
-  they haven't happened). These are recognized and dropped, not treated as
-  data.
+- **Months after the report month appear as forecast-only rows** (2 bare
+  numbers: Projected and Cumulative Projected, no Actual yet, since they
+  haven't happened), from the February 2024 release on. They're kept out
+  of the main CSV and written to `data/forecast_snapshots.csv`.
 - **Validation:** a release reporting on fiscal month N must produce
   exactly N rows (July=1 ... June=12) -- fewer means the row scanner
   stopped early, which is treated as truncation, not a shorter table.
@@ -194,8 +266,9 @@ this data:
   table this script targets. No data is actually lost: each July figure
   reappears (and is captured) in that year's August release, which always
   includes a July row. From 2021 onward, July releases do carry the table
-  (one real row for July, plus eleven forecast-only placeholder rows for
-  the rest of the fiscal year) and parse normally.
+  (one real row for July) and parse normally. Releases from February 2024
+  on also print the rest of the fiscal year as forecast-only placeholder
+  rows; earlier releases stop at the report month.
 - **Two releases -- `2017-08.pdf` and `2017-09.pdf` (August and September
   2017 data) -- are skipped**: pdfplumber extracts a cumulative-projected
   figure from these two PDFs about $200,000,000 short of what it should be
@@ -236,8 +309,8 @@ pytest test_parse_gfr.py -v
   since the site has used at least two different URL path conventions for
   the same kind of release over the years) and downloads every PDF into
   `pdf/`, named `YYYY-MM.pdf` by the calendar month it reports on.
-- `parse_gfr.py` -- parses every PDF in `pdf/` and writes
-  `data/nebraska_general_fund_receipts.csv`.
+- `parse_gfr.py` -- parses every PDF in `pdf/` and writes the three CSVs
+  described under Output files.
 - `pdf/manifest.csv` -- crawler output: every release found, its title,
   source URL, and local filename.
 - `data/skipped_pdfs.csv` -- every PDF the parser couldn't extract, with a
