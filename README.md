@@ -8,7 +8,7 @@ figures in a form you could chart. This repo downloads every release it can
 find and extracts the actual-vs-projected table into one long-format CSV.
 
 **Source:** https://revenue.nebraska.gov/about/news-releases/general-fund-receipts-news-releases
-**Update frequency:** Monthly (a new release typically appears around the 15th, reporting the prior month)
+**Update frequency:** Monthly, automatically (a new release typically appears around the 13th-15th, reporting the prior month)
 
 ## Usage
 
@@ -16,11 +16,57 @@ find and extracts the actual-vs-projected table into one long-format CSV.
 pip install -r requirements.txt
 python download_pdfs.py   # crawls the archive, saves new PDFs to pdf/
 python parse_gfr.py       # (re)parses every PDF in pdf/, writes data/nebraska_general_fund_receipts.csv
+pytest test_parse_gfr.py  # checks the output
 ```
 
+`download_pdfs.py` only downloads releases that aren't already in `pdf/`.
 `parse_gfr.py` re-parses the entire `pdf/` folder and rewrites the CSV from
 scratch every run, so it's always reproducible directly from the source
-PDFs -- there's no incremental/append state to get out of sync.
+PDFs -- there's no incremental/append state to get out of sync. Dependency
+versions are pinned in `requirements.txt` for the same reason: a different
+PDF text-extraction library version could change historical rows.
+
+## Automatic updates
+
+A GitHub Actions workflow (`.github/workflows/update.yml`) runs daily from
+the 13th through the 25th of each month. Each run downloads any new
+release, re-parses everything, runs the tests, and commits the new PDF and
+updated CSV if something changed. Runs that find nothing new commit nothing.
+You can also start a run by hand from the repo's **Actions** tab
+("Update General Fund Receipts" > "Run workflow").
+
+The workflow is built to **fail rather than publish questionable data**. A
+failed run commits nothing and GitHub sends a failure email. A run fails if:
+
+- **The crawl finds fewer releases than `pdf/manifest.csv` already lists.**
+  The archive only grows, so this means the state's website changed its
+  listing page and `download_pdfs.py` needs updating. This has already
+  happened once: a late-2026 redesign changed the pager markup.
+- **A new release appears in `data/skipped_pdfs.csv`.** The parser couldn't
+  read it, almost always because the release format changed. This has
+  happened before too: in October 2026 the month labels gained an extra
+  footnote marker (`July1,*`). Open the new PDF, compare it with the notes
+  in `CLAUDE.md`, and adjust `parse_gfr.py`. If it can't be parsed and
+  should be skipped permanently, add it to `KNOWN_SKIPS` in
+  `test_parse_gfr.py` and document it under "Coverage and gaps" below.
+- **Re-parsing changed or removed an existing row.** Releases only ever add
+  rows, so this points at a code or dependency change, not new data.
+- **The state's site is unreachable, or a "PDF" link returns something
+  that isn't a PDF.** Usually transient; re-run the workflow later.
+
+To fix a failure: reproduce it locally with the three commands under Usage,
+fix it, commit, then re-run the workflow from the Actions tab to confirm.
+
+Two GitHub behaviors to know about:
+
+- Failure emails for scheduled runs go to **the person who last edited the
+  `cron:` line** in the workflow file, not to everyone on the repo. After
+  the repo changes hands, have the new maintainer make a trivial edit to
+  that line (or its comment) so the alerts reach them.
+- GitHub may automatically disable scheduled workflows in public repos
+  with no activity for 60 days. The bot's monthly commits normally count
+  as activity. If the state stops publishing, or the job fails for two
+  months running, re-enable the workflow from the Actions tab.
 
 ## Output: `data/nebraska_general_fund_receipts.csv`
 
@@ -46,6 +92,15 @@ in the narrative text).
 | `cumulative_difference`, `cumulative_percent_difference` | Same as above, computed on the cumulative columns |
 | `units_scale_factor` | `1` or `1000` -- whether this PDF printed the table in full dollars or thousands (see Methodology). Already applied to all dollar columns above; kept for transparency. |
 | `source_pdf` | Which file in `pdf/` this row was extracted from |
+
+**If you're measuring the forecast gap, use each month's first-reported
+row** (where `data_year`/`data_month` equal `release_year`/`release_month`).
+When the Nebraska Economic Forecasting Advisory Board revises its forecast
+mid-year, later releases often reset earlier months' *projected* figures to
+equal their *actuals*. For example, the October 2026 release shows July,
+August, and September 2026 with a gap of exactly 0. The September 2026
+release had reported August at +1.18%. Taking the most recent release's
+figures would make past misses disappear.
 
 All dollar figures are full dollars (not thousands), regardless of how the
 source PDF printed them.
@@ -97,8 +152,13 @@ this data:
 
 ## Coverage and gaps
 
-- Archive goes back to August 2016 (July 2016 data). 118 releases were
-  found and downloaded; 110 were parsed into 753 rows.
+- Archive goes back to August 2016 (July 2016 data). As of the October
+  2026 release, 122 releases had been found and downloaded, and 114 were
+  parsed into 763 rows. The automatic updates add to these counts each
+  month.
+- The archive listing shows June and July 2022 twice, under two different
+  URLs (the second ending in `_0`). Both pairs were checked: the files are
+  byte-for-byte identical, so the crawler keeps the first.
 - **Pre-2021 July releases are skipped (2016-07, 2017-07, 2018-07,
   2019-07, 2020-07).** A single month has nothing to accumulate, so those
   releases only show a by-tax-type breakdown instead of the month-row

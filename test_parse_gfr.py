@@ -319,10 +319,63 @@ class TestSkippedLog:
     def test_skipped_log_exists(self):
         assert SKIPPED_PATH.exists()
 
-    def test_skip_count_is_small(self, rows):
+    # Every skip is explained in README's "Coverage and gaps" section. This
+    # is an exact set on purpose: when the scheduled workflow downloads a
+    # new release the parser can't read (a format change), this test fails
+    # the run and nothing gets committed, so a person looks at it instead of
+    # a gap appearing quietly in the published data.
+    KNOWN_SKIPS = {
+        "2016-07.pdf", "2017-07.pdf", "2018-07.pdf", "2019-07.pdf",
+        "2020-07.pdf",                  # pre-2021 July releases: no table
+        "2017-08.pdf", "2017-09.pdf",   # cumulative-projected digit drop
+        "2023-03.pdf",                  # number fragmented across 5+ tokens
+    }
+
+    def test_skips_are_exactly_the_known_set(self):
         with open(SKIPPED_PATH, newline="") as f:
-            skipped = list(csv.DictReader(f))
-        # Expect roughly one skip per fiscal year (the July-only release)
-        # plus a couple of confirmed source data errors -- not a large
-        # fraction of the archive.
-        assert len(skipped) <= 15, f"Unexpectedly high skip count: {len(skipped)}"
+            skipped = {row["file"] for row in csv.DictReader(f)}
+        new = skipped - self.KNOWN_SKIPS
+        assert not new, (
+            f"New PDF(s) the parser couldn't read: {sorted(new)}. Probably a "
+            "format change in the source release -- see data/skipped_pdfs.csv "
+            "for the reason."
+        )
+        fixed = self.KNOWN_SKIPS - skipped
+        assert not fixed, (
+            f"Previously skipped PDF(s) now parse: {sorted(fixed)}. If that's "
+            "intended, update KNOWN_SKIPS and README's coverage section."
+        )
+
+
+class TestFormatChanges:
+    """Regression tests for source-format changes found after launch."""
+
+    def test_month_label_with_footnote_markers(self):
+        """From the October 2026 release on, month labels read 'July1,*'
+        (two footnote markers), not just 'July1'."""
+        from parse_gfr import ROW_RE
+        m = ROW_RE.match("July1,* $ 373,255 $ 373,255 $ 373,255 $ 3 73,255")
+        assert m and m.group("month") == "July"
+        tokens, layout = tokenize_row(m.group("rest"))
+        assert layout == "nodiff"
+        assert [parse_number(t) for t in tokens] == [373255] * 4
+
+    def test_prose_starting_with_month_is_not_a_row(self):
+        text = "July, the board met and revised the forecast upward by $23 million."
+        assert extract_monthly_rows(text) == []
+
+    def test_pager_next_link_current_markup(self):
+        """Late-2026 site redesign: no rel="last", attributes reordered."""
+        from download_pdfs import find_next_page
+        html = '<a href="?page=3" title="Go to next page" rel="next" class="page-link">'
+        assert find_next_page(html) == 3
+
+    def test_pager_next_link_original_markup(self):
+        from download_pdfs import find_next_page
+        html = '<a href="?page=1" title="Go to next page" rel="next">'
+        assert find_next_page(html) == 1
+
+    def test_pager_last_page_has_no_next(self):
+        from download_pdfs import find_next_page
+        html = '<a href="?page=0" title="Go to first page">« First</a>'
+        assert find_next_page(html) is None

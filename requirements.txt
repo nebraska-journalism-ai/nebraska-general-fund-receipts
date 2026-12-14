@@ -1,3 +1,9 @@
-pdfplumber
-requests
-pytest
+# Pinned: parse_gfr.py re-parses every PDF on every run, so a change in
+# PDF text extraction could silently rewrite historical rows. These versions
+# reproduce the committed CSV exactly. Before bumping any of them, re-run
+# parse_gfr.py and confirm `git diff --numstat data/` shows 0 deletions.
+pdfplumber==0.11.11
+pdfminer.six==20260107
+pypdfium2==5.15.2
+requests==2.34.2
+pytest==9.2.0

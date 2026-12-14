@@ -53,13 +53,22 @@ def fetch_page(page_num: int) -> str:
     return resp.text
 
 
-def find_last_page(html: str) -> int:
-    """Read the pager's 'last page' link to know when to stop."""
-    m = re.search(r'title="Go to last page"[^>]*rel="last"[^>]*>', html)
-    if not m:
-        return 0
-    href_m = re.search(r'href="\?page=(\d+)"', html[max(0, m.start() - 200):m.start() + 50])
-    return int(href_m.group(1)) if href_m else 0
+def find_next_page(html: str):
+    """Return the page number the pager's "next" link points to, or None on
+    the last page.
+
+    This follows "next" rather than reading the "last page" link up front
+    because the site's pager markup has already changed once (a late-2026
+    redesign dropped rel="last" and reordered the attributes), which broke
+    the original last-page lookup. Any <a> tag carrying rel="next" works,
+    whatever order its attributes are in.
+    """
+    for tag in re.findall(r"<a\b[^>]*>", html):
+        if re.search(r'\brel="next"', tag):
+            m = re.search(r'href="\?page=(\d+)"', tag)
+            if m:
+                return int(m.group(1))
+    return None
 
 
 def parse_release_title(title: str):
@@ -81,19 +90,21 @@ def parse_release_title(title: str):
     return year, MONTHS[month_name]
 
 
-def collect_releases(max_pages: int = 30):
-    """Walk every archive page and return {(year, month): (title, url)}."""
+def collect_releases(max_pages: int = 100):
+    """Walk the archive by following the pager's "next" link and return
+    {(year, month): (title, url)}. Stops when there is no "next" link, when
+    a page has no General Fund Receipts links at all, or at max_pages (a
+    safety cap against a pager that loops)."""
     releases = {}
-    html = fetch_page(0)
-    last_page = find_last_page(html)
-    if last_page == 0:
-        last_page = max_pages  # fallback safety net
-    print(f"Archive has {last_page + 1} pages")
-
-    for page_num in range(0, last_page + 1):
-        if page_num > 0:
-            html = fetch_page(page_num)
-        for href, text in LINK_RE.findall(html):
+    page_num = 0
+    pages_read = 0
+    while page_num is not None and pages_read < max_pages:
+        html = fetch_page(page_num)
+        pages_read += 1
+        links = [(h, t) for h, t in LINK_RE.findall(html) if parse_release_title(t)]
+        if not links:
+            break
+        for href, text in links:
             parsed = parse_release_title(text)
             if not parsed:
                 continue
@@ -103,9 +114,18 @@ def collect_releases(max_pages: int = 30):
                 print(f"  note: duplicate listing for {year}-{month:02d}, keeping first seen")
                 continue
             releases[(year, month)] = (text.strip(), url)
+        page_num = find_next_page(html)
         time.sleep(0.3)  # be polite to the state server
 
+    print(f"Read {pages_read} archive pages")
     return releases
+
+
+def read_manifest():
+    if not MANIFEST_PATH.exists():
+        return []
+    with open(MANIFEST_PATH, newline="") as f:
+        return list(csv.DictReader(f))
 
 
 def download_releases(releases: dict):
@@ -120,6 +140,9 @@ def download_releases(releases: dict):
             print(f"  downloading {local_name}  <-  {url}")
             resp = requests.get(url, headers=HEADERS, timeout=30)
             resp.raise_for_status()
+            if not resp.content.startswith(b"%PDF"):
+                # e.g. an HTML error or maintenance page served with a 200
+                raise RuntimeError(f"{url} did not return a PDF; not saving {local_name}")
             local_path.write_bytes(resp.content)
             time.sleep(0.5)
         rows.append({
@@ -144,6 +167,20 @@ def main():
 
     years = sorted({y for y, _ in releases})
     print(f"Coverage: {years[0]} - {years[-1]}")
+
+    # The archive only ever grows. If this crawl found fewer releases than
+    # the manifest already lists, the crawler (not the archive) is almost
+    # certainly broken -- e.g. the site changed its listing markup again.
+    # Fail loudly instead of writing a shrunken manifest.
+    previous = read_manifest()
+    if len(releases) < len(previous):
+        print(
+            f"Crawl found {len(releases)} releases but the manifest already lists "
+            f"{len(previous)}. The archive listing has probably changed format; "
+            "check download_pdfs.py before trusting this run.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     download_releases(releases)
 

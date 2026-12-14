@@ -1,0 +1,71 @@
+name: Update General Fund Receipts
+
+on:
+  schedule:
+    # Releases usually come out around the 13th-15th of the month for the
+    # previous month, sometimes later. Check daily from the 13th through the
+    # 25th at 14:00 UTC (8 or 9 a.m. in Nebraska). A run that finds nothing
+    # new commits nothing; a release that slips past the 25th is picked up
+    # in the next month's window.
+    - cron: "0 14 13-25 * *"
+  workflow_dispatch: # "Run workflow" button on the Actions tab
+
+permissions:
+  contents: write # lets the built-in GITHUB_TOKEN push the new data
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install pinned dependencies
+        run: pip install -r requirements.txt
+
+      # Fails (exit 1) if the crawl finds fewer releases than pdf/manifest.csv
+      # already lists, or if a "PDF" link returns something that isn't a PDF.
+      - name: Download any new releases
+        run: python download_pdfs.py
+
+      - name: Re-parse every release
+        run: python parse_gfr.py
+
+      # Includes an exact-set check on data/skipped_pdfs.csv: a new release
+      # the parser can't read fails here, before anything is committed.
+      - name: Run tests
+        run: pytest test_parse_gfr.py -v
+
+      # New releases only ever add rows. If re-parsing changed or removed an
+      # existing row, extraction itself has drifted -- stop and let a person
+      # look rather than publish rewritten history.
+      - name: Check that no existing rows changed
+        run: |
+          deleted=$(git diff --numstat -- data/nebraska_general_fund_receipts.csv | awk '{print $2}')
+          if [ -n "$deleted" ] && [ "$deleted" != "0" ]; then
+            echo "::error::Re-parsing changed or removed $deleted existing row(s) in the CSV. Nothing was committed."
+            git diff -- data/nebraska_general_fund_receipts.csv | head -60
+            exit 1
+          fi
+
+      - name: Commit and push new data
+        run: |
+          if [ -z "$(git status --porcelain -- pdf data)" ]; then
+            echo "No new releases."
+            exit 0
+          fi
+          new=$(git ls-files --others --exclude-standard -- 'pdf/*.pdf' | xargs -n1 basename 2>/dev/null | sed 's/\.pdf$//' | paste -sd ' ' -)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pdf data
+          git commit -m "Add General Fund Receipts release(s): ${new:-manifest update}"
+          git push

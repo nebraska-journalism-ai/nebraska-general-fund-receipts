@@ -18,10 +18,38 @@ python parse_gfr.py       # re-parse everything in pdf/, rewrite the CSV
 from scratch by re-parsing every PDF in `pdf/` -- it is not incremental.
 This keeps the output reproducible directly from the source PDFs.
 
+Dependencies are pinned in `requirements.txt`. Before bumping pdfplumber,
+pdfminer.six or pypdfium2, re-run `parse_gfr.py` and confirm
+`git diff --numstat data/` shows 0 deletions. A version change that alters
+text extraction would rewrite historical rows.
+
 ## Testing
 ```bash
 pytest test_parse_gfr.py -v
 ```
+
+## Automation
+`.github/workflows/update.yml` runs daily from the 13th through the 25th:
+download, parse, test, then a gate that fails if any existing CSV row
+changed, then it commits and pushes if `pdf/` or `data/` changed. It uses
+the built-in `GITHUB_TOKEN` (`permissions: contents: write`), with no
+secrets. Other loud-failure points:
+- `download_pdfs.py` exits 1 if the crawl finds fewer releases than
+  `pdf/manifest.csv` lists, and raises if a download isn't a `%PDF` file.
+- `TestSkippedLog.KNOWN_SKIPS` is an exact set, so any newly skipped
+  release fails the tests. When fixing a format change, add a regression
+  test to `TestFormatChanges`.
+
+## Source format changes since launch (July 2026)
+- **Archive pager (late 2026):** the "Last »" link lost `rel="last"` and its
+  attributes were reordered. `download_pdfs.py` now follows `rel="next"`
+  links (`find_next_page()`) instead of reading the last page up front.
+- **Month labels (October 2026 release):** `July1` became `July1,*` (the
+  `*` footnote reads "Actual net receipts"). `ROW_RE` allows `[\d,*]{0,4}`
+  after the month name.
+- That same release re-baselined the forecast: after the Oct. 30, 2026
+  board revision, July-September projected equal actual (gap 0). This is
+  real data, not a parse error -- see README on using first-reported rows.
 
 ## Key implementation notes
 

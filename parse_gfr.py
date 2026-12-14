@@ -99,8 +99,14 @@ MONTH_NUM = {
     "December": 12,
 }
 
+# Month labels carry footnote markers glued to the name: "July1" in most
+# releases, "July1,*" from October 2026 on (the "*" footnote reads "Actual
+# net receipts"). Allow a short run of digits, commas and asterisks there.
+# Prose lines that happen to start with a month name ("July, the board...")
+# still match this, but are rejected when tokenize_row() can't read their
+# rest as a numeric row.
 ROW_RE = re.compile(
-    r"^(?P<month>" + "|".join(FISCAL_MONTH_ORDER) + r")\d{0,2}\s+(?P<rest>.+)$"
+    r"^(?P<month>" + "|".join(FISCAL_MONTH_ORDER) + r")[\d,*]{0,4}\s+(?P<rest>.+)$"
 )
 FISCAL_YEAR_RE = re.compile(r"Fiscal Year (\d{4})-\d{2,5}")
 
