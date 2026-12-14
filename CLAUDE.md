@@ -47,9 +47,15 @@ secrets. Other loud-failure points:
 - **Month labels (October 2026 release):** `July1` became `July1,*` (the
   `*` footnote reads "Actual net receipts"). `ROW_RE` allows `[\d,*]{0,4}`
   after the month name.
-- That same release re-baselined the forecast: after the Oct. 30, 2026
-  board revision, July-September projected equal actual (gap 0). This is
-  real data, not a parse error -- see README on using first-reported rows.
+- **Re-baseline releases are real data, not parse errors.** After a
+  forecast board revision, the next release sets projected = actual for
+  every elapsed month of the fiscal year, the newly reported month
+  included, so every row's gap is 0. There are 16 such releases through
+  2026-10, mostly October and February (board meeting months). The
+  pre-revision forecast for the newly reported month exists only in the
+  previous release's 2-token forecast-only placeholder row, which
+  `extract_monthly_rows()` treats as end-of-data and drops. The README
+  section "Measuring the forecast gap" explains this for users.
 
 ## Key implementation notes
 

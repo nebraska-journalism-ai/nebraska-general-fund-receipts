@@ -63,6 +63,11 @@ Two GitHub behaviors to know about:
   `cron:` line** in the workflow file, not to everyone on the repo. After
   the repo changes hands, have the new maintainer make a trivial edit to
   that line (or its comment) so the alerts reach them.
+- The workflow pushes with the built-in `GITHUB_TOKEN` and needs write
+  access. Some organizations cap that token at read-only (Settings >
+  Actions > General > Workflow permissions). After a transfer, check that
+  setting. A manual run with no new release won't reveal the problem; the
+  first month with a new release will.
 - GitHub may automatically disable scheduled workflows in public repos
   with no activity for 60 days. The bot's monthly commits normally count
   as activity. If the state stops publishing, or the job fails for two
@@ -93,14 +98,38 @@ in the narrative text).
 | `units_scale_factor` | `1` or `1000` -- whether this PDF printed the table in full dollars or thousands (see Methodology). Already applied to all dollar columns above; kept for transparency. |
 | `source_pdf` | Which file in `pdf/` this row was extracted from |
 
-**If you're measuring the forecast gap, use each month's first-reported
-row** (where `data_year`/`data_month` equal `release_year`/`release_month`).
-When the Nebraska Economic Forecasting Advisory Board revises its forecast
-mid-year, later releases often reset earlier months' *projected* figures to
-equal their *actuals*. For example, the October 2026 release shows July,
-August, and September 2026 with a gap of exactly 0. The September 2026
-release had reported August at +1.18%. Taking the most recent release's
-figures would make past misses disappear.
+### Measuring the forecast gap: watch for re-baseline releases
+
+After the Nebraska Economic Forecasting Advisory Board revises its forecast,
+the next release usually **resets every month reported so far that fiscal
+year, including the month being newly reported, so that projected equals
+actual.** In those releases the gap is exactly 0 for every elapsed month,
+and so is the cumulative gap. That zero comes from the reset; it doesn't
+mean the forecast was hit.
+
+For example, the September 2026 release reported August 2026 at +1.18%. The
+October 2026 release, issued after the board's Oct. 30 revision, shows
+July, August, September, and October 2026 all at 0.
+
+As of the October 2026 release, 16 releases are re-baselines (`source_pdf`):
+2016-10, 2017-02, 2017-10, 2019-02, 2021-10, 2022-02, 2022-10, 2023-04,
+2023-10, 2024-02, 2024-10, 2025-02, 2025-04, 2025-10, 2026-02, 2026-10.
+You can spot them in the data as releases where every row's
+`percent_difference` is 0.
+
+So, to chart how far actual receipts landed from the forecast:
+
+- **Use each month's first-reported row** (where `data_year`/`data_month`
+  equal `release_year`/`release_month`), **except for months first reported
+  in a re-baseline release.** For those months the forecast in force
+  before the revision isn't in this dataset. It appears only as a
+  forecast-only placeholder row in the previous release (e.g. October 2026's
+  pre-revision forecast is in the September 2026 PDF), and the parser
+  currently drops placeholder rows.
+- **Don't use the latest release's figures for past months.** After a
+  re-baseline they're all 0.
+- **Cumulative columns restart at each re-baseline.** After one, the
+  cumulative gap only measures months since the revision.
 
 All dollar figures are full dollars (not thousands), regardless of how the
 source PDF printed them.
