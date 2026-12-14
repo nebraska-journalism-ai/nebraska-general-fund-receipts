@@ -49,8 +49,19 @@ failed run commits nothing and GitHub sends a failure email. A run fails if:
   in `CLAUDE.md`, and adjust `parse_gfr.py`. If it can't be parsed and
   should be skipped permanently, add it to `KNOWN_SKIPS` in
   `test_parse_gfr.py` and document it under "Coverage and gaps" below.
-- **Re-parsing changed or removed an existing row.** Releases only ever add
-  rows, so this points at a code or dependency change, not new data.
+- **A new release's future-month forecast rows didn't parse.** Every
+  release since February 2024 prints the forecast for the rest of the
+  fiscal year, and the tests require a complete, consistent set of those
+  rows (see `data/forecast_snapshots.csv` below). If a release changes how
+  it prints them, the run fails even though its actuals parsed fine,
+  because without those rows the next re-baseline month can't be charted
+  correctly. The failing test (`TestForecastSnapshots`) names the release.
+- **Re-parsing changed or removed an existing row** in
+  `data/nebraska_general_fund_receipts.csv` or
+  `data/forecast_snapshots.csv`. Releases only ever add rows to those
+  files, so this points at a code or dependency change, not new data.
+  (`data/monthly_chart.csv` is derived from them and can change
+  legitimately, so it isn't checked this way.)
 - **The state's site is unreachable, or a "PDF" link returns something
   that isn't a PDF.** Usually transient; re-run the workflow later.
 
