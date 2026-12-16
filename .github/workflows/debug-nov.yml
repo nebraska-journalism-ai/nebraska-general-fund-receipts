@@ -1,0 +1,26 @@
+name: Debug November 2026 parse
+on:
+  push:
+    branches: [claude/debug-nov-2026]
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python download_pdfs.py
+      - run: python parse_gfr.py || true
+      - name: Show the skip reason and the PDF text
+        run: |
+          grep 2026-11 data/skipped_pdfs.csv || true
+          python - <<'PY'
+          import pdfplumber
+          with pdfplumber.open("pdf/2026-11.pdf") as pdf:
+              print("PAGES", len(pdf.pages))
+              for i, p in enumerate(pdf.pages[:2]):
+                  print(f"===== PAGE {i+1} =====")
+                  print(p.extract_text())
+          PY
