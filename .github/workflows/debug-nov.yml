@@ -13,6 +13,13 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python download_pdfs.py
       - run: python parse_gfr.py || true
+      - name: November and October in the outputs
+        run: |
+          git diff --numstat -- data/
+          tail -3 data/monthly_chart.csv
+          grep -c . data/nebraska_general_fund_receipts.csv
+          cat data/skipped_pdfs.csv
+          pytest -q test_parse_gfr.py | tail -3
       - name: Show the skip reason and the PDF text
         run: |
           grep 2026-11 data/skipped_pdfs.csv || true

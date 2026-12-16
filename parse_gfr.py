@@ -120,7 +120,9 @@ ROW_RE = re.compile(
 )
 FISCAL_YEAR_RE = re.compile(r"Fiscal Year (\d{4})-\d{2,5}")
 
-NUMERIC_TOKEN_RE = re.compile(r"^\(?-?\$?-?[\d,]+(?:\.\d+)?%?\)?$")
+# A difference of zero prints as a bare dash ("$ -", merged to "$-") in
+# releases from November 2026 on; parse_number() reads it as 0.
+NUMERIC_TOKEN_RE = re.compile(r"^(?:\(?-?\$?-?[\d,]+(?:\.\d+)?%?\)?|\$?-)$")
 FRAGMENT_RE = re.compile(r"^[\$\-]*\d{1,3}$")       # bare 1-3 digit core, no comma yet
 # A token that continues a split comma-grouped number, either because the
 # split landed right before a full "ddd,ddd" group (e.g. "8" | "32,993") or

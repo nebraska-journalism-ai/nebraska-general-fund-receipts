@@ -363,6 +363,21 @@ class TestFormatChanges:
         assert layout == "nodiff"
         assert [parse_number(t) for t in tokens] == [373255] * 4
 
+    def test_zero_difference_printed_as_dash(self):
+        """November 2026 release: months the October revision re-baselined
+        print their zero difference as '$ -', not '$ 0'."""
+        text = (
+            "July1,* $ 373,255 $ 373,255 $ - 0.0% $ 373,255 $ 373,255 $ - 0.0%\n"
+            "August1,* $ 652,994 $ 652,994 $ - 0.0% $ 1,026,249 $ 1,026,249 $ - 0.0%\n"
+            "September1,* $ 683,155 $ 683,155 $ - 0.0% $ 1,709,404 $ 1,709,404 $ - 0.0%\n"
+            "October1,* $ 328,512 $ 328,512 $ - 0.0% $ 2,037,916 $ 2,037,916 $ - 0.0%\n"
+            "November1 $ 611,699 $ 602,736 $ 8,963 1.5% $ 2,649,616 $ 2,640,652 $ 8,964 0.3%\n"
+            "December1 $ 862,415 $ 3,503,067\n"
+        )
+        rows = extract_monthly_rows(text)
+        assert [r[0] for r in rows] == ["July", "August", "September", "October", "November"]
+        assert rows[-1][1:] == (611699, 602736, 2649616, 2640652)
+
     def test_prose_starting_with_month_is_not_a_row(self):
         text = "July, the board met and revised the forecast upward by $23 million."
         assert extract_monthly_rows(text) == []
