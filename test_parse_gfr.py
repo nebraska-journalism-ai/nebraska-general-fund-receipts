@@ -523,3 +523,25 @@ class TestMonthlyChart:
         assert int(c["forecast_net_receipts"]) == 772_540_000
         assert int(c["actual_net_receipts"]) == 518_154_000
         assert float(c["percent_difference"]) == pytest.approx(-32.93, abs=0.01)
+
+
+class TestGuessNextReleaseUrl:
+    """download_pdfs.guess_next_release_url finds a release the archive page
+    hasn't listed yet, from the newest listed release's address."""
+
+    def test_next_month_same_year(self):
+        from download_pdfs import guess_next_release_url
+        url = ("https://revenue.nebraska.gov/sites/default/files/doc/news-release/"
+               "gen-fund/2026/General_Fund_Receipts_News_Release_October_2026_Final_Copy.pdf")
+        assert guess_next_release_url(2026, 10, url) == (
+            2026, 11, url.replace("October_2026", "November_2026"))
+
+    def test_december_rolls_the_year_folder(self):
+        from download_pdfs import guess_next_release_url
+        url = "https://x/gen-fund/2026/General_Fund_Receipts_News_Release_December_2026_Final_Copy.pdf"
+        assert guess_next_release_url(2026, 12, url) == (
+            2027, 1, "https://x/gen-fund/2027/General_Fund_Receipts_News_Release_January_2027_Final_Copy.pdf")
+
+    def test_no_guess_when_the_url_does_not_name_the_month(self):
+        from download_pdfs import guess_next_release_url
+        assert guess_next_release_url(2017, 1, "https://x/nr0117.pdf") is None

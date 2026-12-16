@@ -46,6 +46,11 @@ secrets. Other loud-failure points:
 - **Archive pager (late 2026):** the "Last »" link lost `rel="last"` and its
   attributes were reordered. `download_pdfs.py` now follows `rel="next"`
   links (`find_next_page()`) instead of reading the last page up front.
+- **Listing lag (November 2026 release):** the PDF was posted Dec 15 but
+  the archive page still stopped at October on Dec 16. After the crawl,
+  `add_unlisted_next_release()` tries the next month at the address the
+  newest listed release's URL pattern gives, and keeps it only if it is a
+  `%PDF` file. No guess is made when that URL doesn't name its month.
 - **Month labels (October 2026 release):** `July1` became `July1,*` (the
   `*` footnote reads "Actual net receipts"). `ROW_RE` allows `[\d,*]{0,4}`
   after the month name.

@@ -121,6 +121,47 @@ def collect_releases(max_pages: int = 100):
     return releases
 
 
+MONTH_NAMES = {n: name.capitalize() for name, n in MONTHS.items()}
+
+
+def guess_next_release_url(year: int, month: int, url: str):
+    """Guess where the release after (year, month) will be, from the newest
+    listed release's URL, e.g. ..._October_2026_Final_Copy.pdf ->
+    ..._November_2026_Final_Copy.pdf (and the /2026/ folder -> /2027/ in
+    January). Returns None if the URL doesn't name its month and year, so
+    the guess is only made when the site's usual naming is in use."""
+    tag = f"{MONTH_NAMES[month]}_{year}"
+    if url.count(tag) != 1:
+        return None
+    ny, nm = (year + 1, 1) if month == 12 else (year, month + 1)
+    guess = url.replace(tag, f"{MONTH_NAMES[nm]}_{ny}")
+    if ny != year:
+        guess = guess.replace(f"/{year}/", f"/{ny}/")
+    return ny, nm, guess
+
+
+def add_unlisted_next_release(releases: dict):
+    """The archive page sometimes lists a release a day or more after its PDF
+    is posted (November 2026: the PDF was out Dec 15, the list still stopped
+    at October on Dec 16). Try the next month's PDF at the address the site's
+    naming pattern gives, and add it only if it really is a PDF."""
+    (year, month), (_, url) = max(releases.items())
+    guessed = guess_next_release_url(year, month, url)
+    if not guessed:
+        return
+    ny, nm, guess = guessed
+    try:
+        resp = requests.get(guess, headers=HEADERS, timeout=30)
+    except requests.RequestException as e:
+        print(f"  unlisted check: {guess} failed ({e})")
+        return
+    if resp.status_code == 200 and resp.content.startswith(b"%PDF"):
+        print(f"  found {ny}-{nm:02d} before the archive lists it: {guess}")
+        releases[(ny, nm)] = (f"General Fund Receipts - {MONTH_NAMES[nm]} {ny}", guess)
+    else:
+        print(f"  {ny}-{nm:02d} is not posted at the usual address yet (HTTP {resp.status_code})")
+
+
 def read_manifest():
     if not MANIFEST_PATH.exists():
         return []
@@ -164,6 +205,8 @@ def main():
     if not releases:
         print("No releases found -- site structure may have changed.", file=sys.stderr)
         sys.exit(1)
+
+    add_unlisted_next_release(releases)
 
     years = sorted({y for y, _ in releases})
     print(f"Coverage: {years[0]} - {years[-1]}")

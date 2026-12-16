@@ -4,10 +4,11 @@ on:
   schedule:
     # Releases usually come out around the 13th-15th of the month for the
     # previous month, sometimes later. Check daily from the 13th through the
-    # 25th at 14:00 UTC (8 or 9 a.m. in Nebraska). A run that finds nothing
-    # new commits nothing; a release that slips past the 25th is picked up
-    # in the next month's window.
-    - cron: "0 14 13-25 * *"
+    # 25th at 14:17 UTC (8 or 9 a.m. in Nebraska). The odd minute is on
+    # purpose: GitHub often delays or skips jobs set on the hour. A run that
+    # finds nothing new commits nothing; a release that slips past the 25th
+    # is picked up in the next month's window.
+    - cron: "17 14 13-25 * *"
   workflow_dispatch: # "Run workflow" button on the Actions tab
 
 permissions:
